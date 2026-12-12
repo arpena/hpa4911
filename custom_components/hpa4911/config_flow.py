@@ -20,7 +20,7 @@ STEP_USER_DATA_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_NAME): str,
         vol.Required(CONF_MAC): cv.string,
-        vol.Required(CONF_IP_ADDRESS): cv.string,
+        vol.Optional(CONF_IP_ADDRESS): cv.string,
     }
 )
 
@@ -28,7 +28,7 @@ STEP_USER_DATA_SCHEMA = vol.Schema(
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Local BGH Smart."""
 
-    VERSION = 1
+    VERSION = 2
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -41,12 +41,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             mac = user_input[CONF_MAC].upper().replace("-", ":")
             if not self._is_valid_mac(mac):
                 errors[CONF_MAC] = "invalid_mac"
-            
-            # Validate IP address format
-            ip_address = user_input[CONF_IP_ADDRESS]
-            if not self._is_valid_ip(ip_address):
+
+            # IP is optional: when absent, discovery resolves it by MAC.
+            ip_address = (user_input.get(CONF_IP_ADDRESS) or "").strip()
+            if ip_address and not self._is_valid_ip(ip_address):
                 errors[CONF_IP_ADDRESS] = "invalid_ip"
-            
+
             if not errors:
                 # Create unique ID from MAC address
                 await self.async_set_unique_id(mac.replace(":", ""))

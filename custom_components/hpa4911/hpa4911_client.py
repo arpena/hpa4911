@@ -266,6 +266,21 @@ class HPA4911AsyncClient:
         self._logger.debug("Sending HVAC swing OFF command: MAC=%s, Mode=%s, Fan=%s, Temp=%s°C, Flags=%s, IP=%s, Packet=%s", device_mac, mode, fan_mode, temperature, flags, target_ip, packet.hex())
         self.transport.sendto(packet, (target_ip, self.PORT_CLIENT))
     
+    async def poll_broadcast_once(self, timeout: float = 3.0) -> dict:
+        """Send a status poll (cmd 228) to broadcast and collect responses.
+
+        Returns {MAC: IP} for every device that answered. The response header
+        carries the source MAC (bytes 1-6), which lets callers map MACs to
+        current IPs without static configuration.
+        """
+        if not self.transport:
+            await self.connect()
+
+        poll_packet = self._create_header(bytes([0xFF] * 6), 228, dest_endpoint=1)
+        self.transport.sendto(poll_packet, (self.BROADCAST_IP, self.PORT_CLIENT))
+        await asyncio.sleep(timeout)
+        return dict(self.protocol.seen_devices)
+
     async def listen_for_responses(self, timeout: float = 30.0):
         """Listen for responses"""
         if not self.protocol:
@@ -286,6 +301,7 @@ class UDPProtocol(asyncio.DatagramProtocol):
     
     def __init__(self, response_handler: Callable):
         self.response_handler = response_handler
+        self.seen_devices: dict[str, str] = {}  # srcMAC -> IP
         
         # Set up logger
         import logging
@@ -293,6 +309,11 @@ class UDPProtocol(asyncio.DatagramProtocol):
     
     def datagram_received(self, data, addr):
         """Handle received data"""
+        # Record source MAC for MAC-based discovery
+        if len(data) >= 7:
+            src_mac = ':'.join(f'{b:02X}' for b in data[1:7])
+            if src_mac not in ('00:00:00:00:00:00', 'FF:FF:FF:FF:FF:FF'):
+                self.seen_devices[src_mac] = addr[0]
         try:
             self._logger.debug("Received packet from %s:%s, Length=%s, Data=%s", addr[0], addr[1], len(data), data.hex())
             response = self._decode_response(data)
