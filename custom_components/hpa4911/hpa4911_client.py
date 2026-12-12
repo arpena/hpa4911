@@ -44,8 +44,8 @@ class HPA4911AsyncClient:
         self.transport = None
         self.protocol = None
         self.sequence = 0
-        self._status_callback: Optional[Callable] = None
-        self._device_info_callback: Optional[Callable] = None
+        self._climate_callback: Optional[Callable] = None
+        self._sensor_callback: Optional[Callable] = None
         
         # Set up logger
         import logging
@@ -75,11 +75,20 @@ class HPA4911AsyncClient:
         
         try:
             self._logger.debug("Attempting to bind UDP socket to 0.0.0.0:%s", self.PORT_SERVER)
+            # Pre-create the socket with SO_REUSEADDR + SO_REUSEPORT so the bind
+            # succeeds even when another listener (e.g. a legacy integration) is
+            # already bound to port 20911 with SO_REUSEADDR only.
+            import socket as _socket
+            sock = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+            sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+            sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEPORT, 1)
+            sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_BROADCAST, 1)
+            sock.bind(("0.0.0.0", self.PORT_SERVER))
+            sock.setblocking(False)
+            # allow_broadcast is not valid with sock=; the flag is already set
             self.transport, self.protocol = await loop.create_datagram_endpoint(
                 lambda: UDPProtocol(self._handle_response),
-                local_addr=('0.0.0.0', self.PORT_SERVER),
-                reuse_port=True,
-                allow_broadcast=True
+                sock=sock
             )
             sock = self.transport.get_extra_info('socket')
             self._logger.info("UDP client connected on port %s, socket: %s", self.PORT_SERVER, sock.getsockname())
