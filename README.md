@@ -65,7 +65,7 @@ This integration uses **Config Flow** for easy setup through the Home Assistant 
 4. Enter the required information:
    - **Name**: A friendly name for your device
    - **MAC Address**: The MAC address of your BGH Smart device (required)
-   - **IP Address**: The IP address of your device (required for communication)
+   - **IP Address**: The IP address of your device (**optional**)
 
 ### Finding Your Device Information
 
@@ -77,7 +77,11 @@ To find your device's MAC address and IP:
 4. Note the current IP address assigned to the device
 5. You can also use network scanning tools to discover devices on your network
 
-**Important**: Both MAC address and IP address are now required fields for proper device communication.
+**Important**: The MAC address is the primary identifier. The IP is resolved
+automatically via broadcast discovery (poll + source MAC match) at startup
+and re-resolved every 5 minutes, so devices survive DHCP lease changes
+without reconfiguration. An IP can still be set as a fallback for networks
+that block broadcast packets.
 
 ## Usage
 

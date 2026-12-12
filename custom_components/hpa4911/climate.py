@@ -7,8 +7,6 @@ from homeassistant.components.climate import (
     ClimateEntityFeature,
     HVACMode,
     HVACAction,
-    SWING_ON,
-    SWING_OFF,
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
@@ -41,15 +39,6 @@ HPA4911_TO_HA_FAN = {
 }
 
 HA_TO_HPA4911_FAN = {v: k for k, v in HPA4911_TO_HA_FAN.items()}
-
-# Swing mode mapping (matches cloud implementation)
-HPA4911_TO_HA_SWING = {
-    0: SWING_OFF,
-    8: SWING_OFF,
-    16: SWING_ON,
-    24: SWING_ON,
-    203: SWING_OFF
-}
 
 # status subscriptions are maintained for 2 minutes by the device
 from datetime import timedelta
@@ -84,13 +73,17 @@ class HPA4911Climate(HPA4911Entity, ClimateEntity):
         self._attr_hvac_mode = HVACMode.OFF
         self._attr_hvac_action = HVACAction.OFF
         self._attr_fan_mode = "auto"
-        self._attr_swing_mode = SWING_OFF
         
         # Supported features
+        # NOTE: swing is intentionally NOT exposed. The HPA4911 UDP protocol
+        # does not report the swing state (the status packet's flags byte stays
+        # 0x00 even when the louver is physically moving, toggled from the
+        # remote), and no UDP command was found that toggles it. Advertising
+        # swing support would show a state that does not reflect the device.
+        # See PR notes for the protocol tests backing this decision.
         self._attr_supported_features = (
             ClimateEntityFeature.TARGET_TEMPERATURE |
-            ClimateEntityFeature.FAN_MODE |
-            ClimateEntityFeature.SWING_MODE
+            ClimateEntityFeature.FAN_MODE
         )
         
         self._attr_hvac_modes = [
@@ -103,7 +96,6 @@ class HPA4911Climate(HPA4911Entity, ClimateEntity):
         ]
         
         self._attr_fan_modes = ["low", "medium", "high", "auto"]
-        self._attr_swing_modes = [SWING_OFF, SWING_ON]
         self._attr_temperature_unit = UnitOfTemperature.CELSIUS
         self._attr_min_temp = 16
         self._attr_max_temp = 30
@@ -118,7 +110,13 @@ class HPA4911Climate(HPA4911Entity, ClimateEntity):
             
         hvac_status = device_data.get("hvac_status")
         if hvac_status:
-            self._attr_current_temperature = hvac_status.measured_temp
+            # The IR module has no ambient sensor of its own: the AC transmits
+            # room temperature over IR. When no valid reading was received the
+            # firmware reports a -51.0C placeholder; show unknown instead.
+            if hvac_status.measured_temp is not None and -10 <= hvac_status.measured_temp <= 50:
+                self._attr_current_temperature = hvac_status.measured_temp
+            else:
+                self._attr_current_temperature = None
             self._attr_target_temperature = hvac_status.desired_temp
             self._attr_hvac_mode = HPA4911_TO_HA_MODE.get(hvac_status.mode, HVACMode.OFF)
             
@@ -141,11 +139,8 @@ class HPA4911Climate(HPA4911Entity, ClimateEntity):
             # Update fan mode
             self._attr_fan_mode = HPA4911_TO_HA_FAN.get(hvac_status.fan_mode, "auto")
             
-            # Update swing mode based on flags
-            if hasattr(hvac_status, 'flags') and hvac_status.flags is not None:
-                # Check if horizontal swing flag (16) is set
-                swing_flags = 16 if (hvac_status.flags & 16) else 0
-                self._attr_swing_mode = HPA4911_TO_HA_SWING.get(swing_flags, SWING_OFF)
+            # Swing state is not reported by the UDP protocol (flags byte
+            # stays 0x00 even with the louver moving); nothing to update.
         
         super()._handle_coordinator_update()
     
@@ -188,28 +183,13 @@ class HPA4911Climate(HPA4911Entity, ClimateEntity):
             )
     
     async def async_set_swing_mode(self, swing_mode: str) -> None:
-        """Set swing mode."""
-        current_mode = HA_TO_HPA4911_MODE.get(self._attr_hvac_mode, 1)
-        current_temp = self._attr_target_temperature or 24
-        current_fan = HA_TO_HPA4911_FAN.get(self._attr_fan_mode, 254)
-        
-        if swing_mode == SWING_ON:
-            # Turn horizontal swing ON using flags=16
-            await self.coordinator.async_set_hvac_with_swing(
-                self.mac,
-                current_mode, 
-                current_fan, 
-                float(current_temp),
-                horizontal_swing=True,
-            )
-        elif swing_mode == SWING_OFF:
-            # Turn horizontal swing OFF using our working method (flags=231)
-            await self.coordinator.async_set_hvac_swing_off(
-                self.mac,
-                current_mode,
-                current_fan, 
-                float(current_temp),
-            )
-        
-        # Update state
-        self._attr_swing_mode = swing_mode
+        """Set swing mode.
+
+        Swing is not exposed (see __init__): the protocol does not report the
+        louver state and no UDP command toggles it. Kept as a no-op with a
+        warning in case HA calls it from a restored state.
+        """
+        _LOGGER.warning(
+            "Swing control is not supported by the HPA4911 UDP protocol "
+            "(swing_mode=%s ignored)", swing_mode
+        )

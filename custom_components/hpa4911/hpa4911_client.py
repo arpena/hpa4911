@@ -44,8 +44,8 @@ class HPA4911AsyncClient:
         self.transport = None
         self.protocol = None
         self.sequence = 0
-        self._status_callback: Optional[Callable] = None
-        self._device_info_callback: Optional[Callable] = None
+        self._climate_callback: Optional[Callable] = None
+        self._sensor_callback: Optional[Callable] = None
         
         # Set up logger
         import logging
@@ -75,11 +75,20 @@ class HPA4911AsyncClient:
         
         try:
             self._logger.debug("Attempting to bind UDP socket to 0.0.0.0:%s", self.PORT_SERVER)
+            # Pre-create the socket with SO_REUSEADDR + SO_REUSEPORT so the bind
+            # succeeds even when another listener (e.g. a legacy integration) is
+            # already bound to port 20911 with SO_REUSEADDR only.
+            import socket as _socket
+            sock = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+            sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+            sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEPORT, 1)
+            sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_BROADCAST, 1)
+            sock.bind(("0.0.0.0", self.PORT_SERVER))
+            sock.setblocking(False)
+            # allow_broadcast is not valid with sock=; the flag is already set
             self.transport, self.protocol = await loop.create_datagram_endpoint(
                 lambda: UDPProtocol(self._handle_response),
-                local_addr=('0.0.0.0', self.PORT_SERVER),
-                reuse_port=True,
-                allow_broadcast=True
+                sock=sock
             )
             sock = self.transport.get_extra_info('socket')
             self._logger.info("UDP client connected on port %s, socket: %s", self.PORT_SERVER, sock.getsockname())
@@ -266,6 +275,21 @@ class HPA4911AsyncClient:
         self._logger.debug("Sending HVAC swing OFF command: MAC=%s, Mode=%s, Fan=%s, Temp=%s°C, Flags=%s, IP=%s, Packet=%s", device_mac, mode, fan_mode, temperature, flags, target_ip, packet.hex())
         self.transport.sendto(packet, (target_ip, self.PORT_CLIENT))
     
+    async def poll_broadcast_once(self, timeout: float = 3.0) -> dict:
+        """Send a status poll (cmd 228) to broadcast and collect responses.
+
+        Returns {MAC: IP} for every device that answered. The response header
+        carries the source MAC (bytes 1-6), which lets callers map MACs to
+        current IPs without static configuration.
+        """
+        if not self.transport:
+            await self.connect()
+
+        poll_packet = self._create_header(bytes([0xFF] * 6), 228, dest_endpoint=1)
+        self.transport.sendto(poll_packet, (self.BROADCAST_IP, self.PORT_CLIENT))
+        await asyncio.sleep(timeout)
+        return dict(self.protocol.seen_devices)
+
     async def listen_for_responses(self, timeout: float = 30.0):
         """Listen for responses"""
         if not self.protocol:
@@ -286,6 +310,7 @@ class UDPProtocol(asyncio.DatagramProtocol):
     
     def __init__(self, response_handler: Callable):
         self.response_handler = response_handler
+        self.seen_devices: dict[str, str] = {}  # srcMAC -> IP
         
         # Set up logger
         import logging
@@ -293,6 +318,11 @@ class UDPProtocol(asyncio.DatagramProtocol):
     
     def datagram_received(self, data, addr):
         """Handle received data"""
+        # Record source MAC for MAC-based discovery
+        if len(data) >= 7:
+            src_mac = ':'.join(f'{b:02X}' for b in data[1:7])
+            if src_mac not in ('00:00:00:00:00:00', 'FF:FF:FF:FF:FF:FF'):
+                self.seen_devices[src_mac] = addr[0]
         try:
             self._logger.debug("Received packet from %s:%s, Length=%s, Data=%s", addr[0], addr[1], len(data), data.hex())
             response = self._decode_response(data)
