@@ -7,7 +7,7 @@
         "data": {
           "name": "Device Name",
           "mac": "MAC Address (e.g., AC:CF:23:80:3D:9A)",
-          "ip": "IP Address"
+          "ip": "IP Address (optional - discovered automatically from MAC)"
         }
       }
     },
